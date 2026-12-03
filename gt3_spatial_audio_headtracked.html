@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#10151d">
+<title>GT3 Spatial Audio – hoofdtracking</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#10151d;color:#f3f5f7}
+*{box-sizing:border-box}body{margin:0;padding:22px 16px 40px;max-width:720px;margin-inline:auto}
+h1{font-size:1.55rem;margin:0 0 7px}.sub{color:#aab5c2;line-height:1.45}
+.panel{background:#1b2430;border:1px solid #344253;border-radius:15px;padding:16px;margin:14px 0}
+button{border:0;border-radius:11px;padding:13px 15px;font-size:1rem;font-weight:700;background:#e4edf7;color:#111923;width:100%;margin:6px 0}
+button.secondary{background:#34465b;color:#f3f5f7}button:disabled{opacity:.45}
+input[type=file],input[type=range]{width:100%}.status{font-size:.92rem;color:#c3ceda;line-height:1.45;min-height:2em}
+video{display:none}.compass{width:184px;height:184px;border:2px solid #64758a;border-radius:50%;margin:15px auto;position:relative;display:grid;place-items:center;background:radial-gradient(circle,#253448,#18222e)}
+.compass:before{content:"";position:absolute;inset:12px;border:1px dashed #53657a;border-radius:50%}
+.dot{width:18px;height:18px;background:#ffb84d;border-radius:50%;position:absolute;left:calc(50% - 9px);top:22px;box-shadow:0 0 18px #ffb84d88}
+.directions{position:absolute;font-size:.72rem;color:#c4cfda}.n{top:7px}.s{bottom:7px}.e{right:8px}.w{left:8px}
+small{color:#9eacbb;line-height:1.45;display:block;margin-top:8px}
+.row{display:flex;gap:8px}.row button{flex:1}
+</style>
+</head>
+<body>
+<h1>GT3 Spatial Audio</h1>
+<p class="sub">Prototype 2 · Eén vaste virtuele GT3-wagen, bestuurd met hoofdtracking via de frontcamera.</p>
+
+<div class="panel">
+<strong>1. Kies je raceopname</strong>
+<input id="audioFile" type="file" accept="audio/*">
+<small>Je kiest het MP3-bestand lokaal op je iPhone. Het wordt niet naar deze website geüpload.</small>
+</div>
+
+<div class="panel">
+<strong>2. Start hoofdtracking</strong>
+<button id="trackBtn">Start camera en hoofdtracking</button>
+<p id="trackStatus" class="status">Nog niet gestart. Houd je iPhone stil met de frontcamera naar je gezicht gericht.</p>
+<video id="video" playsinline muted></video>
+<div class="row">
+<button id="calibrateBtn" class="secondary" disabled>Kalibreer vooruit</button>
+<button id="stopTrackBtn" class="secondary" disabled>Stop tracking</button>
+</div>
+<small>Houd je gezicht zichtbaar. Bij een grote draai kan de camera je gezicht verliezen. De camera blijft actief zolang de tracking loopt.</small>
+</div>
+
+<div class="panel">
+<strong>3. Ruimtelijke GT3-audio</strong>
+<button id="playBtn" disabled>Start GT3-geluid</button>
+<button id="stopAudioBtn" class="secondary" disabled>Stop geluid</button>
+<div class="compass">
+<span class="directions n">VOOR</span><span class="directions s">ACHTER</span><span class="directions e">R</span><span class="directions w">L</span>
+<div class="dot" id="dot"></div><div id="directionText">Wagen vóór je</div>
+</div>
+<p id="audioStatus" class="status">Kies een audiobestand en start de hoofdtracking.</p>
+<label for="distance">Virtuele afstand: <span id="distanceValue">20</span> meter</label>
+<input id="distance" type="range" min="3" max="100" value="20">
+</div>
+<p><small>Experimenteel prototype. De hoofdhoek wordt voorlopig geschat uit de relatieve positie van neus en ogen; dit is geen gekalibreerde gradenmeting. Cameraverwerking gebeurt lokaal in je browser. De trackingbibliotheek en het model worden wel van externe servers geladen. Gebruik dit zittend of op een veilige plek en houd omgevingsgeluid hoorbaar.</small></p>
+
+<script type="module">
+import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const $=id=>document.getElementById(id);
+const video=$("video"), fileInput=$("audioFile");
+let stream=null, landmarker=null, raf=0, lastRun=0, baseProxy=null, currentYaw=0;
+let audioContext=null, source=null, panner=null, gain=null, audioElement=null, objectUrl=null;
+let tracking=false, faceSeen=false;
+function setTrackStatus(s){$("trackStatus").textContent=s;}
+function norm(a){return ((a%360)+360)%360;}
+function updateSpatial(){
+  if(!audioContext||!panner)return;
+  const rad=currentYaw*Math.PI/180;
+  const fx=-Math.sin(rad), fz=-Math.cos(rad);
+  const L=audioContext.listener;
+  L.forwardX.setValueAtTime(fx,audioContext.currentTime);
+  L.forwardY.setValueAtTime(0,audioContext.currentTime);
+  L.forwardZ.setValueAtTime(fz,audioContext.currentTime);
+  L.upX.setValueAtTime(0,audioContext.currentTime);
+  L.upY.setValueAtTime(1,audioContext.currentTime);
+  L.upZ.setValueAtTime(0,audioContext.currentTime);
+  const rel=norm(-currentYaw);
+  let label="Wagen vóór je";
+  if(rel>=45&&rel<135)label="Wagen links van je";
+  else if(rel>=135&&rel<225)label="Wagen achter je";
+  else if(rel>=225&&rel<315)label="Wagen rechts van je";
+  $("directionText").textContent=label;
+  $("dot").style.transform=`rotate(${rel}deg) translateY(-68px)`;
+  $("audioStatus").textContent=audioElement&&!audioElement.paused?"Audio speelt · "+label:"Hoofdhoek: "+Math.round(currentYaw)+"°";
+}
+function stopTracking(){
+  tracking=false;cancelAnimationFrame(raf);
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=null;video.srcObject=null;landmarker=null;
+  $("trackBtn").disabled=false;$("calibrateBtn").disabled=true;$("stopTrackBtn").disabled=true;
+  setTrackStatus("Hoofdtracking gestopt.");
+}
+$("stopTrackBtn").addEventListener("click",stopTracking);
+$("trackBtn").addEventListener("click",async()=>{
+  $("trackBtn").disabled=true;
+  try{
+    setTrackStatus("Camera starten…");
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:640},height:{ideal:480}},audio:false});
+    video.srcObject=stream;await video.play();
+    setTrackStatus("Hoofdtrackingmodel laden…");
+    const fileset=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    landmarker=await FaceLandmarker.createFromOptions(fileset,{
+      baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"},
+      runningMode:"VIDEO",numFaces:1,outputFaceBlendshapes:false,outputFacialTransformationMatrixes:false
+    });
+    tracking=true;$("calibrateBtn").disabled=false;$("stopTrackBtn").disabled=false;
+    setTrackStatus("Camera en tracking actief. Kijk recht vooruit en druk op ‘Kalibreer vooruit’.");
+    loop();
+  }catch(e){
+    setTrackStatus("Hoofdtracking kon niet starten: "+e.message+". Controleer internetverbinding en cameratoestemming.");
+    $("trackBtn").disabled=false;
+    if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
+  }
+});
+function loop(now=0){
+  if(!tracking)return;
+  raf=requestAnimationFrame(loop);
+  if(!landmarker||video.readyState<2||now-lastRun<50)return;
+  lastRun=now;
+  const r=landmarker.detectForVideo(video,now);
+  if(r.faceLandmarks&&r.faceLandmarks.length){
+    const p=r.faceLandmarks[0],nose=p[1],a=p[33],b=p[263];
+    const eyeMid=(a.x+b.x)/2,eyeWidth=Math.max(.001,Math.abs(b.x-a.x));
+    const proxy=(nose.x-eyeMid)/eyeWidth;
+    faceSeen=true;
+    if(baseProxy!==null){
+      // Approximate mapping: tune only after real-device testing.
+      const delta=proxy-baseProxy;
+      currentYaw=Math.max(-75,Math.min(75,delta*150));
+      updateSpatial();
+      setTrackStatus("Gezicht gevolgd. Hoofdhoek geschat: "+Math.round(currentYaw)+"°. Houd je telefoon stil.");
+    }else{
+      setTrackStatus("Gezicht gevonden. Kalibreer terwijl je recht vooruit kijkt.");
+    }
+  }else{
+    faceSeen=false;
+    setTrackStatus("Gezicht niet zichtbaar. Draai iets terug naar de camera; de laatste audiopositie blijft behouden.");
+  }
+}
+$("calibrateBtn").addEventListener("click",()=>{
+  if(!faceSeen){setTrackStatus("Ik zie je gezicht nog niet. Kijk eerst naar de camera.");return;}
+  const r=landmarker.detectForVideo(video,performance.now());
+  if(!r.faceLandmarks||!r.faceLandmarks.length)return;
+  const p=r.faceLandmarks[0],n=p[1],a=p[33],b=p[263];
+  baseProxy=(n.x-(a.x+b.x)/2)/Math.max(.001,Math.abs(b.x-a.x));
+  currentYaw=0;updateSpatial();setTrackStatus("Gekalibreerd. Houd je iPhone stil en draai nu alleen je hoofd.");
+});
+fileInput.addEventListener("change",()=>{
+  const f=fileInput.files&&fileInput.files[0];if(!f)return;
+  if(objectUrl)URL.revokeObjectURL(objectUrl);
+  objectUrl=URL.createObjectURL(f);audioElement=new Audio(objectUrl);audioElement.loop=true;audioElement.preload="auto";
+  $("playBtn").disabled=false;$("audioStatus").textContent="Audiobestand geladen: "+f.name;
+});
+$("playBtn").addEventListener("click",async()=>{
+  try{
+    if(!audioElement)return;
+    if(!audioContext){
+      audioContext=new (window.AudioContext||window.webkitAudioContext)();
+      source=audioContext.createMediaElementSource(audioElement);
+      panner=audioContext.createPanner();panner.panningModel="HRTF";panner.distanceModel="inverse";
+      panner.refDistance=1;panner.maxDistance=150;panner.rolloffFactor=1;
+      panner.positionX.value=0;panner.positionY.value=0;panner.positionZ.value=-Number($("distance").value);
+      gain=audioContext.createGain();gain.gain.value=.85;
+      source.connect(panner).connect(gain).connect(audioContext.destination);
+    }
+    await audioContext.resume();panner.positionZ.setValueAtTime(-Number($("distance").value),audioContext.currentTime);
+    await audioElement.play();$("playBtn").disabled=true;$("stopAudioBtn").disabled=false;
+    updateSpatial();
+  }catch(e){$("audioStatus").textContent="Audio kon niet starten: "+e.message;}
+});
+$("stopAudioBtn").addEventListener("click",()=>{
+  if(audioElement){audioElement.pause();audioElement.currentTime=0;}
+  $("playBtn").disabled=!audioElement;$("stopAudioBtn").disabled=true;$("audioStatus").textContent="Audio gestopt.";
+});
+$("distance").addEventListener("input",()=>{
+  $("distanceValue").textContent=$("distance").value;
+  if(panner&&audioContext)panner.positionZ.setTargetAtTime(-Number($("distance").value),audioContext.currentTime,.08);
+});
+window.addEventListener("pagehide",()=>{stopTracking();if(audioElement)audioElement.pause();});
+</script>
+</body>
+</html>
