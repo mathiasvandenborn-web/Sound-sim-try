@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GT3 – Hoofdtrackingtest</title>
+<style>
+:root{color-scheme:dark}body{font-family:system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;line-height:1.45;background:#111;color:#f4f4f4}
+button{font-size:16px;padding:12px 16px;border:0;border-radius:9px;margin:5px 5px 5px 0}
+video{display:none}canvas{width:100%;max-height:48vh;object-fit:contain;background:#222;border-radius:12px;transform:scaleX(-1)}
+.panel{padding:13px;background:#222;border-radius:10px;margin:12px 0}.big{font-size:26px;font-weight:700}
+small{color:#bbb}.ok{color:#8ee5a1}.warn{color:#ffd27a}
+</style>
+</head>
+<body>
+<h1>GT3 Spatial Audio – Hoofdtrackingtest</h1>
+<p>Deze test schat de horizontale draairichting van je hoofd via de frontcamera. Het is een experimentele meting, geen nauwkeurige gradenmeter.</p>
+<button id="start">Start hoofdtracking</button>
+<button id="stop" disabled>Stop</button>
+<div class="panel" id="status">Druk op ‘Start hoofdtracking’. Geef Safari cameratoestemming als daarom wordt gevraagd.</div>
+<video id="video" playsinline muted></video>
+<canvas id="canvas"></canvas>
+<div class="panel">
+  <small>Gemeten hoofdbeweging</small>
+  <div class="big" id="direction">Nog niet gemeten</div>
+  <div id="value">—</div>
+  <small>Beweeg rustig je hoofd. Houd je gezicht goed zichtbaar en de telefoon stil.</small>
+</div>
+<p><small>Privacy: de camerabeelden worden lokaal in deze webpagina verwerkt. Dit bestand bevat geen functie om beelden op te slaan of te uploaden. De trackingcode en het model worden wel van externe servers geladen.</small></p>
+<script type="module">
+import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+const $=id=>document.getElementById(id);
+const video=$("video"), canvas=$("canvas"), ctx=canvas.getContext("2d");
+let stream=null, landmarker=null, raf=0, baseline=null, lastRun=0;
+function setStatus(s,cls=""){ $("status").className="panel "+cls; $("status").textContent=s; }
+function stop(){
+  cancelAnimationFrame(raf);
+  if(stream) stream.getTracks().forEach(t=>t.stop());
+  stream=null; video.srcObject=null;
+  $("start").disabled=false; $("stop").disabled=true;
+  setStatus("Tracking gestopt.");
+}
+$("stop").addEventListener("click",stop);
+$("start").addEventListener("click",async()=>{
+  $("start").disabled=true;
+  try{
+    setStatus("Camera starten…");
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:640},height:{ideal:480}},audio:false});
+    video.srcObject=stream; await video.play();
+    setStatus("Hoofdtrackingmodel laden… Dit kan de eerste keer even duren.");
+    const fileset=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    landmarker=await FaceLandmarker.createFromOptions(fileset,{
+      baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"},
+      runningMode:"VIDEO",numFaces:1,
+      outputFaceBlendshapes:false,outputFacialTransformationMatrixes:true
+    });
+    canvas.width=640;canvas.height=480;
+    $("stop").disabled=false;
+    setStatus("Actief. Kijk recht naar de camera en druk op ‘Kalibreer recht vooruit’.", "ok");
+    loop();
+  }catch(e){
+    setStatus("Kon de hoofdtracking niet starten: "+e.message+". Controleer je internetverbinding en Safari-cameratoestemming.");
+    $("start").disabled=false;
+    if(stream) stream.getTracks().forEach(t=>t.stop());
+    stream=null;
+  }
+});
+function loop(now=0){
+  raf=requestAnimationFrame(loop);
+  if(!landmarker||video.readyState<2||now-lastRun<50)return;
+  lastRun=now;
+  const w=video.videoWidth,h=video.videoHeight;
+  if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+  ctx.drawImage(video,0,0,w,h);
+  const result=landmarker.detectForVideo(video,now);
+  if(result.faceLandmarks&&result.faceLandmarks.length){
+    const p=result.faceLandmarks[0];
+    // Nose tip relative to the midpoint of the outer eye corners: useful as a rough yaw indicator.
+    const nose=p[1], leftEye=p[33], rightEye=p[263];
+    const eyeMid=(leftEye.x+rightEye.x)/2;
+    const eyeWidth=Math.max(.001,Math.abs(rightEye.x-leftEye.x));
+    const yawProxy=(nose.x-eyeMid)/eyeWidth;
+    window.currentYawProxy=yawProxy;
+    if(window.baseYawProxy===undefined){
+      $("direction").textContent="Gezicht gevonden";
+      $("value").textContent="Kalibreer recht vooruit om links/rechts te meten.";
+    }else{
+      const delta=yawProxy-window.baseYawProxy;
+      let d="Recht vooruit";
+      if(delta>.045)d="Hoofd naar rechts gedraaid";
+      else if(delta<-.045)d="Hoofd naar links gedraaid";
+      $("direction").textContent=d;
+      $("value").textContent="Relatieve meetwaarde: "+delta.toFixed(3);
+    }
+    ctx.fillStyle="#00e0a4";ctx.beginPath();ctx.arc(nose.x*w,nose.y*h,7,0,Math.PI*2);ctx.fill();
+    setStatus("Gezicht gedetecteerd. Houd de telefoon stil en test kleine hoofdbewegingen.","ok");
+  }else{
+    $("direction").textContent="Geen gezicht gevonden";
+    $("value").textContent="Plaats je gezicht volledig in beeld.";
+    setStatus("Camera actief, maar je gezicht wordt niet herkend. Pas afstand of belichting aan.","warn");
+  }
+}
+const calibrate=document.createElement("button");
+calibrate.textContent="Kalibreer recht vooruit";
+calibrate.disabled=true;
+$("stop").after(calibrate);
+calibrate.addEventListener("click",()=>{
+  if(window.currentYawProxy!==undefined){
+    window.baseYawProxy=window.currentYawProxy;
+    $("direction").textContent="Gekalibreerd";
+    $("value").textContent="Draai nu rustig je hoofd naar links en rechts.";
+  }
+});
+const observer=new MutationObserver(()=>{calibrate.disabled=$("stop").disabled;});
+observer.observe($("stop"),{attributes:true,attributeFilter:["disabled"]});
+</script>
+</body>
+</html>
