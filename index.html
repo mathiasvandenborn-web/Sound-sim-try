@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#10151d">
+<title>GT3 Spatial Audio – test 1</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#10151d;color:#f3f5f7}
+*{box-sizing:border-box}body{margin:0;padding:24px 16px 40px;max-width:680px;margin-inline:auto}
+h1{font-size:1.55rem;margin:0 0 6px}.sub{color:#aab5c2;margin:0 0 22px;line-height:1.45}
+.panel{background:#1b2430;border:1px solid #344253;border-radius:16px;padding:17px;margin:14px 0}
+label{display:block;font-weight:650;margin-bottom:9px}input[type=file]{width:100%;font-size: .95rem}
+button{border:0;border-radius:12px;padding:13px 15px;font-size:1rem;font-weight:700;background:#e4edf7;color:#111923;width:100%;margin:7px 0;cursor:pointer}
+button.secondary{background:#34465b;color:#f3f5f7}button:disabled{opacity:.45}
+.row{display:flex;gap:10px}.row button{flex:1}
+.status{font-size:.92rem;color:#c3ceda;line-height:1.5;min-height:2.8em}
+.compass{width:190px;height:190px;border:2px solid #64758a;border-radius:50%;margin:16px auto;position:relative;display:grid;place-items:center;background:radial-gradient(circle,#253448,#18222e)}
+.compass:before{content:"";position:absolute;inset:12px;border:1px dashed #53657a;border-radius:50%}
+.dot{width:18px;height:18px;background:#ffb84d;border-radius:50%;position:absolute;left:calc(50% - 9px);top:22px;box-shadow:0 0 18px #ffb84d88}
+.center{font-size:.8rem;color:#aab5c2;text-align:center}.directions{position:absolute;font-size:.75rem;color:#c4cfda}.n{top:7px}.s{bottom:7px}.e{right:8px}.w{left:8px}
+small{color:#9eacbb;line-height:1.45;display:block;margin-top:9px}
+</style>
+</head>
+<body>
+<h1>GT3 Spatial Audio</h1>
+<p class="sub">Prototype 1 · Eén virtuele racewagen op een vaste positie vóór je.</p>
+<div class="panel">
+<label for="audioFile">1. Kies je MP3-opname</label>
+<input id="audioFile" type="file" accept="audio/*">
+<small>Het audiobestand blijft op je toestel; het wordt niet geüpload.</small>
+</div>
+<div class="panel">
+<label>2. Bewegingsdetectie</label>
+<button id="motionBtn" class="secondary">Geef toestemming voor bewegingssensor</button>
+<p id="motionStatus" class="status">Nog niet gestart. Open deze pagina op je iPhone via een HTTPS-adres en geef toestemming wanneer Safari daarom vraagt.</p>
+</div>
+<div class="panel">
+<label>3. Ruimtelijke audio</label>
+<button id="startBtn" disabled>Start GT3-geluid</button>
+<div class="row"><button id="stopBtn" class="secondary" disabled>Stop</button><button id="recenterBtn" class="secondary">Richting opnieuw instellen</button></div>
+<div class="compass" aria-label="Kompasweergave">
+<span class="directions n">VOOR</span><span class="directions s">ACHTER</span><span class="directions e">R</span><span class="directions w">L</span>
+<div class="dot" id="dot"></div><div class="center" id="directionText">Wagen vóór je</div>
+</div>
+<p id="audioStatus" class="status">Kies eerst je MP3-bestand.</p>
+<label for="distance">Virtuele afstand: <span id="distanceValue">20</span> meter</label>
+<input id="distance" type="range" min="3" max="100" value="20" style="width:100%">
+<small>Dit is een eerste technische test. De richting wordt afgeleid van de iPhone-oriëntatie, niet van afzonderlijke hoofdbewegingen. Houd de telefoon in je hand met het scherm naar je toe gericht.</small>
+</div>
+<script>
+const fileInput=document.getElementById('audioFile');
+const motionBtn=document.getElementById('motionBtn');
+const startBtn=document.getElementById('startBtn');
+const stopBtn=document.getElementById('stopBtn');
+const recenterBtn=document.getElementById('recenterBtn');
+const motionStatus=document.getElementById('motionStatus');
+const audioStatus=document.getElementById('audioStatus');
+const distance=document.getElementById('distance');
+const distanceValue=document.getElementById('distanceValue');
+const directionText=document.getElementById('directionText');
+const dot=document.getElementById('dot');
+let audioContext, source, panner, gain, audioElement, objectUrl;
+let sensorReady=false, yaw=0, zeroYaw=null, lastAlpha=null;
+function norm(a){return ((a%360)+360)%360}
+function updateWorld(){
+ if(!panner)return;
+ // A stationary source sits on the world's -Z axis. Rotate the listener as the phone turns.
+ const rad=yaw*Math.PI/180;
+ const fx=Math.sin(rad), fz=-Math.cos(rad);
+ try{audioContext.listener.forwardX.value=fx;audioContext.listener.forwardY.value=0;audioContext.listener.forwardZ.value=fz;audioContext.listener.upX.value=0;audioContext.listener.upY.value=1;audioContext.listener.upZ.value=0;}catch(e){}
+ const rel=norm(-yaw);
+ let label='Wagen vóór je';
+ if(rel>=45&&rel<135)label='Wagen links van je';
+ else if(rel>=135&&rel<225)label='Wagen achter je';
+ else if(rel>=225&&rel<315)label='Wagen rechts van je';
+ directionText.textContent=label;
+ dot.style.transform=`rotate(${rel}deg) translateY(-68px)`;
+}
+function onOrientation(e){
+ let a=e.alpha;
+ if(a==null){motionStatus.textContent='Geen kompasrichting ontvangen. Controleer de sensorinstellingen van Safari.';return;}
+ // alpha is the device yaw estimate. Use a relative zero so the initial direction is treated as forward.
+ if(lastAlpha===null)lastAlpha=a;
+ let delta=((a-lastAlpha+540)%360)-180;
+ yaw=norm(yaw+delta);lastAlpha=a;
+ sensorReady=true;motionStatus.textContent='Bewegingssensor actief. Draai rustig met je iPhone om de geluidsrichting te testen.';
+ updateWorld();
+}
+async function enableMotion(){
+ try{
+  if(typeof DeviceOrientationEvent==='undefined'){motionStatus.textContent='Deze browser biedt geen oriëntatiesensor aan.';return;}
+  if(typeof DeviceOrientationEvent.requestPermission==='function'){
+   const result=await DeviceOrientationEvent.requestPermission();
+   if(result!=='granted'){motionStatus.textContent='Toestemming niet verleend.';return;}
+  }
+  window.addEventListener('deviceorientation',onOrientation,true);
+  motionStatus.textContent='Toestemming gegeven. Wachten op sensorgegevens…';
+ }catch(err){motionStatus.textContent='Sensor kon niet worden gestart: '+err.message;}
+}
+fileInput.addEventListener('change',()=>{
+ const file=fileInput.files&&fileInput.files[0];
+ if(!file)return;
+ if(objectUrl)URL.revokeObjectURL(objectUrl);
+ objectUrl=URL.createObjectURL(file);
+ audioElement=new Audio();audioElement.src=objectUrl;audioElement.loop=true;audioElement.preload='auto';audioElement.crossOrigin='anonymous';
+ startBtn.disabled=false;
+ audioStatus.textContent='Bestand geladen: '+file.name+' ('+Math.round(file.size/1024)+' KB).';
+});
+async function startAudio(){
+ try{
+  if(!audioElement)return;
+  if(!audioContext){
+   audioContext=new (window.AudioContext||window.webkitAudioContext)();
+   source=audioContext.createMediaElementSource(audioElement);
+   panner=audioContext.createPanner();panner.panningModel='HRTF';panner.distanceModel='inverse';panner.refDistance=1;panner.maxDistance=150;panner.rolloffFactor=1;
+   panner.positionX.value=0;panner.positionY.value=0;panner.positionZ.value=-Number(distance.value);
+   gain=audioContext.createGain();gain.gain.value=0.85;
+   source.connect(panner).connect(gain).connect(audioContext.destination);
+  }
+  await audioContext.resume();
+  panner.positionZ.setValueAtTime(-Number(distance.value),audioContext.currentTime);
+  await audioElement.play();
+  startBtn.disabled=true;stopBtn.disabled=false;
+  audioStatus.textContent='Audio speelt. Gebruik bij voorkeur een hoofdtelefoon. Richting: '+directionText.textContent+'.';
+  updateWorld();
+ }catch(err){audioStatus.textContent='Audio kon niet starten: '+err.message;}
+}
+function stopAudio(){if(audioElement){audioElement.pause();audioElement.currentTime=0;}startBtn.disabled=!audioElement;stopBtn.disabled=true;audioStatus.textContent='Audio gestopt.';}
+motionBtn.addEventListener('click',enableMotion);
+startBtn.addEventListener('click',startAudio);
+stopBtn.addEventListener('click',stopAudio);
+recenterBtn.addEventListener('click',()=>{yaw=0;lastAlpha=null;updateWorld();motionStatus.textContent='Relatieve richting opnieuw ingesteld. Houd de telefoon in de gewenste startpositie.';});
+distance.addEventListener('input',()=>{distanceValue.textContent=distance.value;if(panner)panner.positionZ.setTargetAtTime(-Number(distance.value),audioContext.currentTime,0.08);});
+</script>
+</body>
+</html>
