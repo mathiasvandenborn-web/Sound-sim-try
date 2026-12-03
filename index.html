@@ -67,7 +67,7 @@ function updateWorld(){
  if(!panner)return;
  // A stationary source sits on the world's -Z axis. Rotate the listener as the phone turns.
  const rad=yaw*Math.PI/180;
- const fx=Math.sin(rad), fz=-Math.cos(rad);
+const fx=-Math.sin(rad), fz=-Math.cos(rad);
  try{audioContext.listener.forwardX.value=fx;audioContext.listener.forwardY.value=0;audioContext.listener.forwardZ.value=fz;audioContext.listener.upX.value=0;audioContext.listener.upY.value=1;audioContext.listener.upZ.value=0;}catch(e){}
  const rel=norm(-yaw);
  let label='Wagen vóór je';
