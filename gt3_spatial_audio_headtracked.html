@@ -62,41 +62,14 @@ import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@m
 const $=id=>document.getElementById(id);
 const video=$("video"), fileInput=$("audioFile");
 let stream=null, landmarker=null, raf=0, lastRun=0, baseProxy=null, currentYaw=0;
-let compassHeading=0, compassReady=false;
 let audioContext=null, source=null, panner=null, gain=null, audioElement=null, objectUrl=null;
 let tracking=false, faceSeen=false;
 function setTrackStatus(s){$("trackStatus").textContent=s;}
 function norm(a){return ((a%360)+360)%360;}
-function handleOrientation(event){
-  let heading=null;
-
-  // iPhone Safari geeft meestal deze kompaswaarde.
-  if(typeof event.webkitCompassHeading==="number"){
-    heading=event.webkitCompassHeading;
-  }
-  // Alternatieve absolute kompaswaarde.
-  else if(event.absolute===true&&typeof event.alpha==="number"){
-    heading=360-event.alpha;
-  }
-
-  if(heading===null||!Number.isFinite(heading))return;
-
-  compassHeading=norm(heading);
-  compassReady=true;
-  updateSpatial();
-}
-  
 function updateSpatial(){
   if(!audioContext||!panner)return;
-
-  // De virtuele wereld staat vast op het kompasnoorden.
-  // currentYaw is de geschatte hoofdbeweging.
-  const worldYaw=norm(compassHeading-currentYaw);
-  const rad=worldYaw*Math.PI/180;
-
-  const fx=Math.sin(rad);
-  const fz=-Math.cos(rad);
-
+  const rad=currentYaw*Math.PI/180;
+  const fx=-Math.sin(rad), fz=-Math.cos(rad);
   const L=audioContext.listener;
   L.forwardX.setValueAtTime(fx,audioContext.currentTime);
   L.forwardY.setValueAtTime(0,audioContext.currentTime);
@@ -104,26 +77,17 @@ function updateSpatial(){
   L.upX.setValueAtTime(0,audioContext.currentTime);
   L.upY.setValueAtTime(1,audioContext.currentTime);
   L.upZ.setValueAtTime(0,audioContext.currentTime);
-
-  const rel=norm(-worldYaw);
+  const rel=norm(-currentYaw);
   let label="Wagen vóór je";
-
-  if(rel>=45&&rel<135)label="Wagen rechts van je";
+  if(rel>=45&&rel<135)label="Wagen links van je";
   else if(rel>=135&&rel<225)label="Wagen achter je";
-  else if(rel>=225&&rel<315)label="Wagen links van je";
-
+  else if(rel>=225&&rel<315)label="Wagen rechts van je";
   $("directionText").textContent=label;
   $("dot").style.transform=`rotate(${rel}deg) translateY(-68px)`;
-
-  $("audioStatus").textContent=
-    audioElement&&!audioElement.paused
-      ?"Audio speelt · "+label
-      :"Kompas: "+Math.round(compassHeading)+"° · Hoofd: "+Math.round(currentYaw)+"°";
+  $("audioStatus").textContent=audioElement&&!audioElement.paused?"Audio speelt · "+label:"Hoofdhoek: "+Math.round(currentYaw)+"°";
 }
-function stopTracking(){  
+function stopTracking(){
   tracking=false;cancelAnimationFrame(raf);
-  window.removeEventListener("deviceorientation",handleOrientation,true);
-compassReady=false;
   if(stream)stream.getTracks().forEach(t=>t.stop());
   stream=null;video.srcObject=null;landmarker=null;
   $("trackBtn").disabled=false;$("calibrateBtn").disabled=true;$("stopTrackBtn").disabled=true;
@@ -132,23 +96,8 @@ compassReady=false;
 $("stopTrackBtn").addEventListener("click",stopTracking);
 $("trackBtn").addEventListener("click",async()=>{
   $("trackBtn").disabled=true;
-    try{
-    setTrackStatus("Kompas toestemming vragen…");
-
-    if(
-      typeof DeviceOrientationEvent!=="undefined" &&
-      typeof DeviceOrientationEvent.requestPermission==="function"
-    ){
-      const permission=await DeviceOrientationEvent.requestPermission();
-
-      if(permission!=="granted"){
-        throw new Error("Kompas-toestemming geweigerd");
-      }
-    }
-
-    window.addEventListener("deviceorientation",handleOrientation,true);
-
-    setTrackStatus("Kompas gestart. Camera starten…");
+  try{
+    setTrackStatus("Camera starten…");
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:640},height:{ideal:480}},audio:false});
     video.srcObject=stream;await video.play();
     setTrackStatus("Hoofdtrackingmodel laden…");
